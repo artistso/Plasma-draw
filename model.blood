@@ -1,0 +1,341 @@
+namespace plasma_draw
+
+// Plasma drawing core: pure-logic document model, no I/O, no UI.
+// Written in Blood (upstream: Anomaly / Context.dev, MIT).
+// Dedication: Sunshine and the Universe.
+
+pub const PI: f64 = 3.141592653589793
+pub const TAU: f64 = 6.283185307179586
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Brush, Eraser, Fill, Picker }
+
+@derive(Copy, Eq, Show)
+pub struct Pt { x: f64 = 0.0, y: f64 = 0.0, pressure: f64 = 1.0 }
+
+@derive(Copy, Eq, Show)
+pub struct Rgba { r: u64 = 0, g: u64 = 0, b: u64 = 0, a: u64 = 255 }
+
+@derive(Copy, Show)
+pub struct Bounds {
+    min_x: f64 = 0.0, min_y: f64 = 0.0,
+    max_x: f64 = 0.0, max_y: f64 = 0.0,
+    empty: bool = true,
+}
+
+@derive(Copy, Show)
+pub struct Brush {
+    color: Rgba = Rgba { r: 20, g: 20, b: 30, a: 255 },
+    width: f64 = 6.0,
+    opacity: f64 = 1.0,
+    tool: Tool = Tool.Brush,
+}
+
+// The puck: a round tool selector. Angle in [0, 2pi) picks a quadrant,
+// each quadrant is one tool. Bottom quadrant = scale in the shell UI;
+// here quadrant 2 is Fill, and the shell may remap presentation.
+@derive(Copy, Show)
+pub struct Puck {
+    angle: f64 = 0.0,
+    quadrant: u64 = 0,
+    tool: Tool = Tool.Brush,
+}
+
+pub struct Stroke {
+    points: Vec<Pt> = [],
+    color: Rgba = Rgba {},
+    width: f64 = 6.0,
+    tool: Tool = Tool.Brush,
+}
+
+pub struct Layer {
+    name: str = "layer",
+    visible: bool = true,
+    opacity: f64 = 1.0,
+    strokes: Vec<Stroke> = [],
+}
+
+pub struct Frame {
+    layers: Vec<Layer> = [],
+    duration_ms: u64 = 100,
+}
+
+// A Cell is one canvas (Plasma Cells): fixed size, animation frames.
+pub struct Cell {
+    name: str = "cell",
+    width: u64 = 1024,
+    height: u64 = 1024,
+    frames: Vec<Frame> = [],
+    active_frame: u64 = 0,
+    active_layer: u64 = 0,
+}
+
+pub struct Document {
+    cells: Vec<Cell> = [],
+    active_cell: u64 = 0,
+    brush: Brush = Brush {},
+    puck: Puck = Puck {},
+    redo_stack: Vec<Stroke> = [],
+    playhead: u64 = 0,
+    elapsed_ms: u64 = 0,
+    playing: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Summary {
+    cells: u64 = 0, frames: u64 = 0, layers: u64 = 0,
+    strokes: u64 = 0, points: u64 = 0,
+}
+
+// --- small helpers ---
+
+pub fn pt(x: f64, y: f64, pressure: f64) -> Pt {
+    Pt { x: x, y: y, pressure: pressure }
+}
+
+pub fn sqrt_f64(v: f64) -> f64 {
+    if v <= 0.0 { return 0.0 }
+    let guess = if v > 1.0 { v } else { 1.0 }
+    for _i in 0..32 {
+        guess = 0.5 * (guess + v / guess)
+    }
+    guess
+}
+
+pub fn quadrant_from_angle(angle: f64) -> u64 {
+    let a = angle
+    while a < 0.0 { a = a + TAU }
+    while a >= TAU { a = a - TAU }
+    let q = (a / (PI / 2.0)).to_u64()
+    if q > 3 { 3 } else { q }
+}
+
+pub fn tool_for_quadrant(q: u64) -> Tool {
+    match q {
+        0 => Tool.Brush,
+        1 => Tool.Eraser,
+        2 => Tool.Fill,
+        _ => Tool.Picker,
+    }
+}
+
+pub fn quadrant_for_tool(t: Tool) -> u64 {
+    match t {
+        Tool.Brush => 0,
+        Tool.Eraser => 1,
+        Tool.Fill => 2,
+        Tool.Picker => 3,
+    }
+}
+
+pub fn Puck.set_angle(mut p: Puck, angle: f64) {
+    p.angle = angle
+    p.quadrant = quadrant_from_angle(angle)
+    p.tool = tool_for_quadrant(p.quadrant)
+}
+
+pub fn Puck.set_tool(mut p: Puck, tool: Tool) {
+    p.tool = tool
+    p.quadrant = quadrant_for_tool(tool)
+    p.angle = p.quadrant.to_f64() * (PI / 2.0) + PI / 4.0
+}
+
+// --- strokes ---
+
+pub fn stroke_from_brush(brush: Brush) -> Stroke {
+    Stroke { points: [], color: brush.color, width: brush.width, tool: brush.tool }
+}
+
+pub fn Stroke.add_point(mut s: Stroke, p: Pt) {
+    s.points.push(move p)
+}
+
+pub fn stroke_length(s: Stroke) -> f64 {
+    let total = 0.0
+    let i = 1
+    while i < s.points.len() {
+        let dx = s.points[i].x - s.points[i - 1].x
+        let dy = s.points[i].y - s.points[i - 1].y
+        total = total + sqrt_f64(dx * dx + dy * dy)
+        i = i + 1
+    }
+    total
+}
+
+pub fn stroke_bounds(s: Stroke) -> Bounds {
+    let b = Bounds {}
+    for p in s.points {
+        if b.empty {
+            b = Bounds { min_x: p.x, min_y: p.y, max_x: p.x, max_y: p.y, empty: false }
+        } else {
+            if p.x < b.min_x { b.min_x = p.x }
+            if p.y < b.min_y { b.min_y = p.y }
+            if p.x > b.max_x { b.max_x = p.x }
+            if p.y > b.max_y { b.max_y = p.y }
+        }
+    }
+    b
+}
+
+// --- document construction ---
+
+fn frame_with_layer(name: str, duration_ms: u64) -> Frame {
+    let layers: Vec<Layer> = []
+    layers.push(Layer { name: name.clone(), visible: true, opacity: 1.0, strokes: [] })
+    Frame { layers: move layers, duration_ms: duration_ms }
+}
+
+pub fn Document.new(name: str, width: u64, height: u64) -> Document {
+    let frames: Vec<Frame> = []
+    frames.push(frame_with_layer("ink", 100))
+    let cells: Vec<Cell> = []
+    cells.push(Cell {
+        name: name.clone(), width: width, height: height,
+        frames: move frames, active_frame: 0, active_layer: 0,
+    })
+    Document {
+        cells: move cells, active_cell: 0, brush: Brush {}, puck: Puck {},
+        redo_stack: [], playhead: 0, elapsed_ms: 0, playing: false,
+    }
+}
+
+pub fn Document.add_cell(mut d: Document, name: str, width: u64, height: u64) {
+    let frames: Vec<Frame> = []
+    frames.push(frame_with_layer("ink", 100))
+    d.cells.push(Cell {
+        name: name.clone(), width: width, height: height,
+        frames: move frames, active_frame: 0, active_layer: 0,
+    })
+    d.active_cell = d.cells.len() - 1
+    d.playhead = 0
+    d.elapsed_ms = 0
+}
+
+pub fn Document.add_frame(mut d: Document, duration_ms: u64) {
+    let ci = d.active_cell
+    d.cells[ci].frames.push(frame_with_layer("ink", duration_ms))
+    d.cells[ci].active_frame = d.cells[ci].frames.len() - 1
+    d.cells[ci].active_layer = 0
+}
+
+pub fn Document.add_layer(mut d: Document, name: str) {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    d.cells[ci].frames[fi].layers.push(Layer {
+        name: name.clone(), visible: true, opacity: 1.0, strokes: [],
+    })
+    d.cells[ci].active_layer = d.cells[ci].frames[fi].layers.len() - 1
+}
+
+pub fn Document.set_layer_visible(mut d: Document, idx: u64, visible: bool) -> bool {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    if idx >= d.cells[ci].frames[fi].layers.len() { return false }
+    d.cells[ci].frames[fi].layers[idx].visible = visible
+    true
+}
+
+pub fn Document.move_layer(mut d: Document, from: u64, to: u64) -> bool {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    let n = d.cells[ci].frames[fi].layers.len()
+    if from >= n || to >= n || from == to { return false }
+    std.Vec.swap(mut d.cells[ci].frames[fi].layers, from, to)
+    if d.cells[ci].active_layer == from { d.cells[ci].active_layer = to }
+    true
+}
+
+// --- drawing + undo/redo (stroke granularity, active layer) ---
+
+pub fn Document.add_stroke(mut d: Document, move s: Stroke) {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    let li = d.cells[ci].active_layer
+    d.cells[ci].frames[fi].layers[li].strokes.push(move s)
+    d.redo_stack.clear()
+}
+
+pub fn Document.undo(mut d: Document) -> bool {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    let li = d.cells[ci].active_layer
+    match (try d.cells[ci].frames[fi].layers[li].strokes.pop()) {
+        .Ok(s) => {
+            d.redo_stack.push(move s)
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+pub fn Document.redo(mut d: Document) -> bool {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    let li = d.cells[ci].active_layer
+    match (try d.redo_stack.pop()) {
+        .Ok(s) => {
+            d.cells[ci].frames[fi].layers[li].strokes.push(move s)
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+pub fn Document.active_stroke_count(d: Document) -> u64 {
+    let ci = d.active_cell
+    let fi = d.cells[ci].active_frame
+    let li = d.cells[ci].active_layer
+    d.cells[ci].frames[fi].layers[li].strokes.len()
+}
+
+// --- animation playhead ---
+
+pub fn Document.set_playing(mut d: Document, playing: bool) {
+    d.playing = playing
+}
+
+// Advance the playhead by dt_ms; wraps past the last frame.
+// Returns the new playhead frame index.
+pub fn Document.tick(mut d: Document, dt_ms: u64) -> u64 {
+    if !d.playing { return d.playhead }
+    let ci = d.active_cell
+    let n = d.cells[ci].frames.len()
+    if n == 0 { return d.playhead }
+    if d.playhead >= n { d.playhead = 0 }
+    d.elapsed_ms = d.elapsed_ms + dt_ms
+    let guard: u64 = 0
+    while guard < 10000 {
+        let dur = d.cells[ci].frames[d.playhead].duration_ms
+        if dur == 0 || d.elapsed_ms < dur { break }
+        d.elapsed_ms = d.elapsed_ms - dur
+        d.playhead = d.playhead + 1
+        if d.playhead >= n { d.playhead = 0 }
+        guard = guard + 1
+    }
+    d.playhead
+}
+
+// --- export summary (pure counts; shell serializes) ---
+
+pub fn summarize(d: Document) -> Summary {
+    let s = Summary {}
+    s.cells = d.cells.len()
+    for cell in d.cells {
+        s.frames = s.frames + cell.frames.len()
+        for frame in cell.frames {
+            s.layers = s.layers + frame.layers.len()
+            for layer in frame.layers {
+                s.strokes = s.strokes + layer.strokes.len()
+                for stroke in layer.strokes {
+                    s.points = s.points + stroke.points.len()
+                }
+            }
+        }
+    }
+    s
+}
+
+pub fn summary_text(d: Document) -> str {
+    let s = summarize(d)
+    "cells=${s.cells} frames=${s.frames} layers=${s.layers} strokes=${s.strokes} points=${s.points}"
+}

@@ -1,0 +1,16 @@
+Plasma Draw
+Copyright (c) 2026 Steven Owens (artistso)
+MIT License (see LICENSE)
+
+This project is written in Blood and built on the Blood compiler
+and standard library.
+
+Upstream credit:
+  Blood — Copyright (c) 2026 Anomaly / Context.dev
+  MIT License
+
+Plasma is the name for our work on Blood; no upstream code is
+vendored in this repository. The Blood toolchain is used as-is,
+unmodified, under its MIT license.
+
+Dedication: Sunshine and the Universe.

@@ -1,0 +1,5 @@
+Package {
+    name: "plasma_draw"
+    version: "0.1.0"
+    entry: "plasma_draw.main"
+}

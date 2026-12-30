@@ -1,0 +1,136 @@
+namespace plasma_draw
+
+fn line_stroke() -> Stroke {
+    let s = Stroke { points: [], color: Rgba {}, width: 4.0, tool: Tool.Brush }
+    s.add_point(pt(0.0, 0.0, 0.5))
+    s.add_point(pt(3.0, 4.0, 1.0))
+    s
+}
+
+test "add stroke lands on active layer" {
+    let doc = Document.new("c", 512, 512)
+    assert doc.active_stroke_count() == 0
+    doc.add_stroke(line_stroke())
+    doc.add_stroke(line_stroke())
+    assert doc.active_stroke_count() == 2
+    assert summarize(doc).strokes == 2
+    assert summarize(doc).points == 4
+}
+
+test "undo and redo round trip" {
+    let doc = Document.new("c", 512, 512)
+    assert !doc.undo()
+    doc.add_stroke(line_stroke())
+    doc.add_stroke(line_stroke())
+    assert doc.undo()
+    assert doc.active_stroke_count() == 1
+    assert doc.redo()
+    assert doc.active_stroke_count() == 2
+    assert !doc.redo()
+    // a fresh stroke clears the redo stack
+    assert doc.undo()
+    doc.add_stroke(line_stroke())
+    assert !doc.redo()
+    assert doc.active_stroke_count() == 2
+}
+
+test "layer add hide and reorder" {
+    let doc = Document.new("c", 512, 512)
+    doc.add_layer("glow")
+    doc.add_layer("top")
+    assert summarize(doc).layers == 3
+    assert doc.set_layer_visible(1, false)
+    assert !doc.set_layer_visible(9, false)
+    let ci = doc.active_cell
+    let fi = doc.cells[ci].active_frame
+    assert !doc.cells[ci].frames[fi].layers[1].visible
+    assert doc.move_layer(0, 2)
+    assert doc.cells[ci].frames[fi].layers[2].name == "ink"
+    assert doc.cells[ci].frames[fi].layers[0].name == "top"
+    assert !doc.move_layer(0, 9)
+}
+
+test "frame tick advances and wraps" {
+    let doc = Document.new("c", 512, 512)
+    doc.add_frame(100)
+    doc.add_frame(100)
+    // not playing: tick is a no-op
+    assert doc.tick(500) == 0
+    doc.set_playing(true)
+    assert doc.tick(50) == 0
+    assert doc.tick(60) == 1
+    assert doc.tick(100) == 2
+    assert doc.tick(100) == 0
+    assert doc.tick(350) == 0
+}
+
+test "quadrant from angle over 2pi" {
+    assert quadrant_from_angle(0.0) == 0
+    assert quadrant_from_angle(PI / 4.0) == 0
+    assert quadrant_from_angle(PI * 0.75) == 1
+    assert quadrant_from_angle(PI * 1.25) == 2
+    assert quadrant_from_angle(PI * 1.75) == 3
+    assert quadrant_from_angle(TAU) == 0
+    assert quadrant_from_angle(-PI / 2.0) == 3
+    assert quadrant_from_angle(TAU + PI / 2.0) == 1
+}
+
+test "puck tool switch both ways" {
+    let puck = Puck {}
+    puck.set_angle(PI * 0.75)
+    assert puck.quadrant == 1
+    assert puck.tool == Tool.Eraser
+    puck.set_tool(Tool.Picker)
+    assert puck.quadrant == 3
+    assert quadrant_from_angle(puck.angle) == 3
+    puck.set_tool(Tool.Brush)
+    assert puck.quadrant == 0
+}
+
+test "stroke length and bounds" {
+    let s = line_stroke()
+    let len = stroke_length(s)
+    assert len > 4.99 && len < 5.01
+    let b = stroke_bounds(s)
+    assert !b.empty
+    assert b.min_x == 0.0 && b.max_x == 3.0
+    assert b.min_y == 0.0 && b.max_y == 4.0
+    let empty = Stroke { points: [], color: Rgba {}, width: 1.0, tool: Tool.Brush }
+    assert stroke_bounds(empty).empty
+    assert stroke_length(empty) == 0.0
+}
+
+test "cells and summary counts" {
+    let doc = Document.new("a", 256, 256)
+    doc.add_stroke(line_stroke())
+    doc.add_cell("b", 128, 128)
+    doc.add_frame(80)
+    doc.add_stroke(line_stroke())
+    let s = summarize(doc)
+    assert s.cells == 2
+    assert s.frames == 3
+    assert s.layers == 3
+    assert s.strokes == 2
+    assert s.points == 4
+    assert summary_text(doc) == "cells=2 frames=3 layers=3 strokes=2 points=4"
+}
+
+test "brush state stamps stroke" {
+    let brush = Brush {
+        color: Rgba { r: 255, g: 128, b: 0, a: 200 },
+        width: 12.5, opacity: 0.5, tool: Tool.Eraser,
+    }
+    let s = stroke_from_brush(brush)
+    assert s.color.r == 255 && s.color.a == 200
+    assert s.width == 12.5
+    assert s.tool == Tool.Eraser
+}
+
+test "demo document summary" {
+    let doc = demo_document()
+    let s = summarize(doc)
+    assert s.cells == 1
+    assert s.frames == 3
+    assert s.strokes == 3
+    assert doc.playhead == 2
+}

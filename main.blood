@@ -1,0 +1,42 @@
+namespace plasma_draw
+
+// Plasma drawing core demo. Pure logic only: no canvas, no input yet.
+// The Android/tablet shell attaches later (see README).
+
+pub fn demo_document() -> Document {
+    let doc = Document.new("sunshine-cell", 1024, 1024)
+    doc.puck.set_angle(0.4)
+    doc.brush.tool = doc.puck.tool
+
+    let s1 = stroke_from_brush(doc.brush)
+    s1.add_point(pt(10.0, 10.0, 0.5))
+    s1.add_point(pt(110.0, 10.0, 0.8))
+    s1.add_point(pt(110.0, 60.0, 1.0))
+    doc.add_stroke(move s1)
+
+    doc.add_layer("glow")
+    let s2 = stroke_from_brush(doc.brush)
+    s2.add_point(pt(200.0, 200.0, 0.6))
+    s2.add_point(pt(260.0, 280.0, 0.9))
+    doc.add_stroke(move s2)
+
+    doc.add_frame(120)
+    let s3 = stroke_from_brush(doc.brush)
+    s3.add_point(pt(30.0, 300.0, 0.7))
+    s3.add_point(pt(90.0, 340.0, 0.7))
+    doc.add_stroke(move s3)
+    doc.add_frame(120)
+
+    doc.set_playing(true)
+    let _head = doc.tick(250)
+    doc
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let doc = demo_document()
+    let s = summarize(doc)
+    std.sys.Stdio.write_out("Plasma draw core (Blood) - pure-logic scaffold\n")?
+    std.sys.Stdio.write_out("for Sunshine and the Universe\n")?
+    std.sys.Stdio.write_out("${summary_text(doc)}\n")?
+    std.sys.Stdio.write_out("playhead=${doc.playhead} quadrant=${doc.puck.quadrant} strokes=${s.strokes}\n")?
+}
